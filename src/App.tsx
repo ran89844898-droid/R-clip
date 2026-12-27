@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
-import { AnimationProject } from './types/animation';
+import {
+  AnimationProject,
+  BrushSettings,
+  DEFAULT_BRUSH_SETTINGS,
+  StudioMode,
+  SymmetryMode,
+  ToolType,
+} from './types/animation';
 import { createProject } from './utils/projectOps';
-import { generateStarterProjects, AnimationTemplate } from './utils/sampleArtwork';
+import { createRknAgentApi } from './utils/agentBridge';
+import {
+  AnimationTemplate,
+  createSquirrelProject,
+  generateStarterProjects,
+} from './utils/sampleArtwork';
 import { googleSignIn, initAuth, logout } from './services/googleAuth';
 import { deleteProjectLocal, loadAllProjects, saveProjectLocal } from './services/storage';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { HomeView } from './components/HomeView';
-import { StudioView } from './components/StudioView';
+import { StudioAgentControls, StudioView } from './components/StudioView';
 import { NewProjectModal } from './components/NewProjectModal';
 import { DriveModal } from './components/DriveModal';
 
@@ -33,6 +45,22 @@ export default function App() {
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [homeDriveOpen, setHomeDriveOpen] = useState(false);
+
+  // Live synchronous refs for external AI agent automation bridge
+  const projectsRef = useRef<AnimationProject[]>(projects);
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  const studioControlsRef = useRef<StudioAgentControls | null>(null);
+  const fallbackBrushRef = useRef<BrushSettings>({ ...DEFAULT_BRUSH_SETTINGS });
+  const fallbackToolRef = useRef<ToolType>('brush');
+  const fallbackSymmetryRef = useRef<SymmetryMode>('none');
+  const fallbackGridRef = useRef<boolean>(false);
+  const fallbackModeRef = useRef<StudioMode>('classic');
+  const fallbackPlayingRef = useRef<boolean>(false);
+  const fallbackUndoRef = useRef<AnimationProject[]>([]);
+  const fallbackRedoRef = useRef<AnimationProject[]>([]);
+
+  projectsRef.current = projects;
+  activeProjectIdRef.current = activeProjectId;
 
   // Initialize Firebase Auth state listener
   useEffect(() => {
@@ -61,11 +89,26 @@ export default function App() {
     let mounted = true;
     loadAllProjects().then(async (saved) => {
       if (!mounted) return;
+      const inMemory = projectsRef.current;
       if (saved.length > 0) {
-        setProjects(saved);
-      } else {
+        let normalized = saved.filter((sp) => sp.id !== 'demo_squirrel');
+        const hasRealSquirrel = normalized.some((sp) => sp.id === 'demo_squirrel_real');
+        if (!hasRealSquirrel) {
+          const squirrel = createSquirrelProject();
+          normalized = [squirrel, ...normalized];
+          await deleteProjectLocal('demo_squirrel');
+          await saveProjectLocal(squirrel);
+        }
+        const merged = [
+          ...inMemory,
+          ...normalized.filter((sp) => !inMemory.some((mp) => mp.id === sp.id)),
+        ];
+        projectsRef.current = merged;
+        setProjects(merged);
+      } else if (inMemory.length === 0) {
         // Seed crisp local starter animation canvases for first-time exploration
         const starters = generateStarterProjects();
+        projectsRef.current = starters;
         setProjects(starters);
         for (const p of starters) {
           await saveProjectLocal(p);
@@ -183,6 +226,122 @@ export default function App() {
     reader.readAsText(file);
   }, [handleOpenProjectFromDrive]);
 
+  // Expose global window.RKN_AGENT API for external AI agents (Playwright / browser agents / scripts)
+  useEffect(() => {
+    const api = createRknAgentApi({
+      getProjects: () => projectsRef.current,
+      getActiveProject: () => {
+        const id = activeProjectIdRef.current;
+        if (!id) return null;
+        return projectsRef.current.find((p) => p.id === id) ?? null;
+      },
+      setActiveProjectId: (id) => {
+        activeProjectIdRef.current = id;
+        setActiveProjectId(id);
+      },
+      upsertProject: (next, options) => {
+        const currentActiveId = activeProjectIdRef.current;
+        if (options?.pushUndo && currentActiveId === next.id) {
+          const prevSnap = projectsRef.current.find((p) => p.id === next.id);
+          if (prevSnap) {
+            if (studioControlsRef.current) {
+              studioControlsRef.current.pushUndoSnapshot(prevSnap);
+            } else {
+              fallbackUndoRef.current = [...fallbackUndoRef.current.slice(-24), prevSnap];
+              fallbackRedoRef.current = [];
+            }
+          }
+        }
+        const exists = projectsRef.current.some((p) => p.id === next.id);
+        const updatedList = exists
+          ? projectsRef.current.map((p) => (p.id === next.id ? next : p))
+          : [next, ...projectsRef.current];
+        projectsRef.current = updatedList;
+        setProjects(updatedList);
+        saveProjectLocal(next);
+        if (options?.open) {
+          activeProjectIdRef.current = next.id;
+          setActiveProjectId(next.id);
+        }
+      },
+      deleteProject: (id) => {
+        const updatedList = projectsRef.current.filter((p) => p.id !== id);
+        projectsRef.current = updatedList;
+        setProjects(updatedList);
+        deleteProjectLocal(id);
+        if (activeProjectIdRef.current === id) {
+          activeProjectIdRef.current = null;
+          setActiveProjectId(null);
+        }
+      },
+      enterWorkspace: () => {
+        setLocalStudioBypass(true);
+      },
+      getUndoCount: () => studioControlsRef.current?.getUndoCount() ?? fallbackUndoRef.current.length,
+      getRedoCount: () => studioControlsRef.current?.getRedoCount() ?? fallbackRedoRef.current.length,
+      undo: () => {
+        if (studioControlsRef.current) return studioControlsRef.current.undo();
+        if (fallbackUndoRef.current.length === 0) return false;
+        const prev = fallbackUndoRef.current.pop()!;
+        const curr = projectsRef.current.find((p) => p.id === prev.id);
+        if (curr) fallbackRedoRef.current.push(curr);
+        const updatedList = projectsRef.current.map((p) => (p.id === prev.id ? prev : p));
+        projectsRef.current = updatedList;
+        setProjects(updatedList);
+        saveProjectLocal(prev);
+        return true;
+      },
+      redo: () => {
+        if (studioControlsRef.current) return studioControlsRef.current.redo();
+        if (fallbackRedoRef.current.length === 0) return false;
+        const nextProj = fallbackRedoRef.current.pop()!;
+        const curr = projectsRef.current.find((p) => p.id === nextProj.id);
+        if (curr) fallbackUndoRef.current.push(curr);
+        const updatedList = projectsRef.current.map((p) => (p.id === nextProj.id ? nextProj : p));
+        projectsRef.current = updatedList;
+        setProjects(updatedList);
+        saveProjectLocal(nextProj);
+        return true;
+      },
+      getBrushSettings: () => studioControlsRef.current?.getBrushSettings() ?? fallbackBrushRef.current,
+      setBrushSettings: (patch) => {
+        fallbackBrushRef.current = { ...fallbackBrushRef.current, ...patch };
+        studioControlsRef.current?.setBrushSettings(patch);
+      },
+      getActiveTool: () => studioControlsRef.current?.getActiveTool() ?? fallbackToolRef.current,
+      setActiveTool: (tool) => {
+        fallbackToolRef.current = tool;
+        studioControlsRef.current?.setActiveTool(tool);
+      },
+      getSymmetry: () => studioControlsRef.current?.getSymmetry() ?? fallbackSymmetryRef.current,
+      setSymmetry: (mode) => {
+        fallbackSymmetryRef.current = mode;
+        studioControlsRef.current?.setSymmetry(mode);
+      },
+      getShowGrid: () => studioControlsRef.current?.getShowGrid() ?? fallbackGridRef.current,
+      setShowGrid: (show) => {
+        fallbackGridRef.current = show;
+        studioControlsRef.current?.setShowGrid(show);
+      },
+      getStudioMode: () => studioControlsRef.current?.getStudioMode() ?? fallbackModeRef.current,
+      setStudioMode: (mode) => {
+        fallbackModeRef.current = mode;
+        studioControlsRef.current?.setStudioMode(mode);
+      },
+      getIsPlaying: () => studioControlsRef.current?.getIsPlaying() ?? fallbackPlayingRef.current,
+      setPlaying: (playing, loop) => {
+        fallbackPlayingRef.current = playing;
+        studioControlsRef.current?.setPlaying(playing, loop);
+      },
+    });
+    window.RKN_AGENT = api;
+    return () => {
+      if (window.RKN_AGENT === api) {
+        delete window.RKN_AGENT;
+      }
+    };
+  }, []);
+
   if (isCheckingAuth) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F6F6F8]">
@@ -224,6 +383,7 @@ export default function App() {
         onProjectChange={handleUpdateProject}
         onOpenProjectFromDrive={handleOpenProjectFromDrive}
         onExit={() => setActiveProjectId(null)}
+        agentControlsRef={studioControlsRef}
       />
     );
   }

@@ -22,6 +22,10 @@ import {
   Pencil,
   Clock,
   Check,
+  PanelRightClose,
+  PanelRightOpen,
+  PanelBottomClose,
+  PanelBottomOpen,
 } from 'lucide-react';
 import { AnimationProject, StudioMode } from '../types/animation';
 import { formatTimecode, toArabicDigits } from '../utils/timecode';
@@ -54,6 +58,10 @@ interface StudioTimelineProps {
   onDeleteLayer: (layerId: string) => void;
   onLayerOpacityChange: (layerId: string, opacity: number) => void;
   onRemoveAudio?: () => void;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
+  layersCollapsed?: boolean;
+  onToggleLayersCollapsed?: () => void;
 }
 
 const FPS_PRESETS = [6, 8, 12, 15, 24, 30, 60];
@@ -87,7 +95,18 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   onDeleteLayer,
   onLayerOpacityChange,
   onRemoveAudio,
+  collapsed,
+  onToggleCollapsed,
+  layersCollapsed,
+  onToggleLayersCollapsed,
 }) => {
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const [internalLayersCollapsed, setInternalLayersCollapsed] = useState(false);
+  const isTimelineCollapsed = collapsed ?? internalCollapsed;
+  const isLayersCollapsed = layersCollapsed ?? internalLayersCollapsed;
+  const toggleTimeline = onToggleCollapsed ?? (() => setInternalCollapsed((v) => !v));
+  const toggleLayers = onToggleLayersCollapsed ?? (() => setInternalLayersCollapsed((v) => !v));
+
   const activeLayer = project.layers.find((l) => l.id === project.activeLayerId);
   const activeFrame = project.frames[displayFrameIndex];
   const activeFrameBtnRef = useRef<HTMLButtonElement>(null);
@@ -119,6 +138,58 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   const fpsOptions = FPS_PRESETS.includes(project.fps)
     ? FPS_PRESETS
     : [...FPS_PRESETS, project.fps].sort((a, b) => a - b);
+
+  if (isTimelineCollapsed) {
+    return (
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-zinc-200/80 bg-white px-3">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            aria-label={isPlaying ? 'إيقاف التشغيل' : 'تشغيل الرسوم المتحركة'}
+            className="flex h-7 w-8 items-center justify-center rounded-lg bg-[#1E1E24] text-white transition-colors hover:bg-[#FF4B72]"
+          >
+            {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => onStepFrame(-1)}
+            aria-label="الإطار السابق"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100"
+          >
+            <SkipBack className="h-3.5 w-3.5 fill-current" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onStepFrame(1)}
+            aria-label="الإطار التالي"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100"
+          >
+            <SkipForward className="h-3.5 w-3.5 fill-current" />
+          </button>
+          <span
+            dir="ltr"
+            className="rounded-md bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E1E24] tabular-nums"
+          >
+            {formatTimecode(displayFrameIndex, project.fps)}
+          </span>
+          <span className="text-[11px] font-semibold text-zinc-500 tabular-nums">
+            إطار {toArabicDigits(displayFrameIndex + 1)} / {toArabicDigits(project.frames.length)}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleTimeline}
+          aria-label="إظهار الخط الزمني"
+          className="flex h-7 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-[11px] font-semibold text-[#1E1E24] transition-colors hover:border-[#FF4B72]/50 hover:bg-[#FF4B72]/5 hover:text-[#FF4B72] whitespace-nowrap"
+        >
+          <PanelBottomOpen className="h-3.5 w-3.5" />
+          <span>إظهار الخط الزمني</span>
+        </button>
+      </div>
+    );
+  }
 
   if (mode === 'studio') {
     // Compact Studio single-row timeline matching FlipaClip screenshot #3
@@ -221,6 +292,16 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#1E1E24] transition-colors hover:bg-zinc-100"
           >
             {isPlaying ? <Pause className="h-5 w-5 fill-current" /> : <Play className="h-5 w-5 fill-current" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTimeline}
+            title="طي الخط الزمني"
+            aria-label="طي الخط الزمني"
+            className="flex h-9 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-[#1E1E24]"
+          >
+            <PanelBottomClose className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -362,22 +443,68 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
+
+          <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={toggleLayers}
+            title={isLayersCollapsed ? 'إظهار لوحة الطبقات' : 'طي لوحة الطبقات'}
+            aria-label={isLayersCollapsed ? 'إظهار لوحة الطبقات' : 'طي لوحة الطبقات'}
+            aria-pressed={isLayersCollapsed}
+            className={`flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              isLayersCollapsed
+                ? 'bg-[#FF4B72]/10 text-[#FF4B72]'
+                : 'text-zinc-600 hover:bg-white hover:text-[#1E1E24]'
+            }`}
+          >
+            {isLayersCollapsed ? (
+              <>
+                <PanelRightOpen className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">طبقات</span>
+              </>
+            ) : (
+              <PanelRightClose className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTimeline}
+            title="طي الخط الزمني"
+            aria-label="طي الخط الزمني"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white hover:text-[#1E1E24]"
+          >
+            <PanelBottomClose className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
       {/* Multi-layer grid */}
       <div className="flex max-h-[214px] overflow-hidden border-t border-zinc-100">
         {/* Pinned layer headers (start side in RTL) */}
-        <div className="flex w-[138px] shrink-0 flex-col border-l border-zinc-200/80 bg-zinc-50/70 sm:w-[186px]">
-          <button
-            type="button"
-            onClick={onAddLayer}
-            aria-label="إضافة طبقة جديدة"
-            className="flex h-8 items-center justify-center gap-1 border-b border-zinc-200/70 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
-          >
-            <Plus className="h-4 w-4" />
-            <span>طبقة</span>
-          </button>
+        {!isLayersCollapsed && (
+          <div className="flex w-[138px] shrink-0 flex-col border-l border-zinc-200/80 bg-zinc-50/70 sm:w-[186px]">
+            <div className="flex h-8 items-center border-b border-zinc-200/70">
+              <button
+                type="button"
+                onClick={onAddLayer}
+                aria-label="إضافة طبقة جديدة"
+                className="flex h-full flex-1 items-center justify-center gap-1 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
+              >
+                <Plus className="h-4 w-4" />
+                <span>طبقة</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleLayers}
+                title="طي لوحة الطبقات"
+                aria-label="طي الطبقات"
+                className="flex h-full w-8 shrink-0 items-center justify-center border-r border-zinc-200/70 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-[#1E1E24]"
+              >
+                <PanelRightClose className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
           <div className="timeline-scroll flex-1 overflow-y-auto">
             {project.layers.map((layer, layerIdx) => {
@@ -530,7 +657,8 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
               </div>
             )}
           </div>
-        </div>
+          </div>
+        )}
 
         {/* Scrollable frame tracks */}
         <div className="timeline-scroll flex-1 overflow-x-auto overflow-y-auto">

@@ -1,0 +1,17 @@
+# RKN Studio
+
+> 2D frame-by-frame animation and drawing studio with a built-in programmatic environment (`window.RKN_AGENT`) for external AI agents.
+
+## Entry Point
+- Bypass sign-in into Local Studio: `/?autostart=1`
+- Global API object: `window.RKN_AGENT`
+- Live manifest: `window.RKN_AGENT.describe()`
+- Full documentation: `/AGENT_GUIDE.md` (in repository root)
+
+## Capabilities
+- Brushes: `pen`, `pencil`, `marker`, `calligraphy`, `airbrush`, `spray`, plus `eraser`
+- Primitives: `drawStroke`, `drawCurve`, `drawPath` (SVG `M/L/H/V/C/S/Q/T/Z`), `drawShape` (`line`, `rect`, `ellipse`, `triangle`, `star`, `arrow`), `drawPolygon`, `fill`, `drawText`, `drawImage`, `transformLayer`
+- Atomic multi-frame batching: `batch(commands[])`
+- Symmetry: `none`, `vertical`, `horizontal`, `quad`
+- Frame-to-frame coordination: `getFrameContext`, `getLayerBounds`, `copyLayerBetweenFrames`, `compareFrames` (with optional visual diff PNG), `createTweenFrames` (`crossfade` / `transform` + easing), `snapshotFrame` (with optional onion skin), `generateContactSheet`
+- Export: `exportGif`, `exportSpriteSheet`, `exportProjectJson`, `download`

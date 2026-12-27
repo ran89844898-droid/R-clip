@@ -8,7 +8,13 @@ import {
 } from '../types/animation';
 import { computeOnionFrameIndices } from '../utils/timecode';
 import { drawPaperBackground, loadImageCached } from '../utils/canvasRender';
-import { floodFillPixels, hexToRgba, rgbaToHex } from '../utils/floodFill';
+import { rgbaToHex } from '../utils/floodFill';
+import {
+  applyFloodFillOnContext,
+  renderBrushSegment,
+  renderShapePrimitive,
+  renderTextPrimitive,
+} from '../utils/drawingEngine';
 
 interface StudioCanvasProps {
   project: AnimationProject;
@@ -26,6 +32,7 @@ interface StudioCanvasProps {
     rotate90: () => void;
     selectAll: () => void;
   } | null>;
+  showStatusBar?: boolean;
 }
 
 interface Point {
@@ -45,6 +52,7 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
   onCommitLayerCanvas,
   onPickColor,
   canvasRefExternal,
+  showStatusBar = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -100,19 +108,32 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
   const resetView = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    const pad = 28;
+    const pad = showStatusBar ? 28 : 16;
     const availW = Math.max(200, el.clientWidth - pad * 2);
     const availH = Math.max(160, el.clientHeight - pad * 2);
-    const scale = Math.min(availW / project.width, availH / project.height, 1.35);
+    const scale = Math.min(availW / project.width, availH / project.height, 2.0);
     setZoom(Number(Math.max(0.2, scale).toFixed(2)));
     setPan({ x: 0, y: 0 });
-  }, [project.width, project.height]);
+  }, [project.width, project.height, showStatusBar]);
 
   useEffect(() => {
     resetView();
+    const el = containerRef.current;
     const onResize = () => resetView();
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        resetView();
+      });
+      observer.observe(el);
+    }
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
   }, [resetView]);
 
   useEffect(() => {
@@ -375,147 +396,30 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
     };
   };
 
-  const getMirroredPoints = (pt: Point): Point[] => {
-    const pts: Point[] = [pt];
-    const w = project.width;
-    const h = project.height;
-    if (symmetry === 'vertical' || symmetry === 'quad') {
-      pts.push({ x: w - pt.x, y: pt.y, pressure: pt.pressure });
-    }
-    if (symmetry === 'horizontal' || symmetry === 'quad') {
-      pts.push({ x: pt.x, y: h - pt.y, pressure: pt.pressure });
-    }
-    if (symmetry === 'quad') {
-      pts.push({ x: w - pt.x, y: h - pt.y, pressure: pt.pressure });
-    }
-    return pts;
-  };
-
   const strokeSegment = (ctx: CanvasRenderingContext2D, from: Point, to: Point, isEraser: boolean) => {
-    const fromMirrors = getMirroredPoints(from);
-    const toMirrors = getMirroredPoints(to);
-
-    ctx.save();
-    if (isEraser) {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.strokeStyle = 'rgba(0,0,0,1)';
-      ctx.lineWidth = brushSettings.eraserSize;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-    } else {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = brushSettings.color;
-      ctx.fillStyle = brushSettings.color;
-      ctx.globalAlpha =
-        brushSettings.style === 'marker'
-          ? Math.min(0.55, brushSettings.opacity)
-          : brushSettings.style === 'pencil'
-            ? Math.min(0.85, brushSettings.opacity)
-            : brushSettings.opacity;
-      const pressureScale = 0.6 + to.pressure * 0.8;
-      ctx.lineWidth = Math.max(1, brushSettings.size * (brushSettings.style === 'marker' ? 2.2 : pressureScale));
-      ctx.lineCap = brushSettings.style === 'calligraphy' ? 'butt' : 'round';
-      ctx.lineJoin = 'round';
-    }
-
-    for (let i = 0; i < fromMirrors.length; i++) {
-      const p1 = fromMirrors[i];
-      const p2 = toMirrors[i];
-      if (!isEraser && brushSettings.style === 'spray') {
-        const radius = Math.max(4, brushSettings.size * 2.2);
-        const count = 14;
-        for (let k = 0; k < count; k++) {
-          const ang = Math.random() * Math.PI * 2;
-          const r = Math.random() * radius;
-          ctx.fillRect(p2.x + Math.cos(ang) * r, p2.y + Math.sin(ang) * r, 1.8, 1.8);
-        }
-      } else if (!isEraser && brushSettings.style === 'airbrush') {
-        const r = Math.max(6, brushSettings.size * 2.4);
-        const grad = ctx.createRadialGradient(p2.x, p2.y, 0, p2.x, p2.y, r);
-        const rgba = hexToRgba(brushSettings.color, Math.round(brushSettings.opacity * 70));
-        grad.addColorStop(0, `rgba(${rgba.r},${rgba.g},${rgba.b},${rgba.a / 255})`);
-        grad.addColorStop(1, `rgba(${rgba.r},${rgba.g},${rgba.b},0)`);
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(p2.x, p2.y, r, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (!isEraser && brushSettings.style === 'calligraphy') {
-        ctx.beginPath();
-        ctx.moveTo(p1.x - 4, p1.y - 3);
-        ctx.lineTo(p1.x + 4, p1.y + 3);
-        ctx.lineTo(p2.x + 4, p2.y + 3);
-        ctx.lineTo(p2.x - 4, p2.y - 3);
-        ctx.closePath();
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
+    renderBrushSegment(
+      ctx,
+      from,
+      to,
+      project.width,
+      project.height,
+      brushSettings,
+      isEraser,
+      symmetry
+    );
   };
 
   const drawShape = (ctx: CanvasRenderingContext2D, start: Point, end: Point) => {
-    ctx.save();
-    ctx.strokeStyle = brushSettings.color;
-    ctx.fillStyle = brushSettings.color;
-    ctx.globalAlpha = brushSettings.opacity;
-    ctx.lineWidth = Math.max(1, brushSettings.shapeStrokeWidth || brushSettings.size);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const cx = start.x + dx / 2;
-    const cy = start.y + dy / 2;
-
-    ctx.beginPath();
-    if (brushSettings.shapeType === 'line') {
-      ctx.moveTo(start.x, start.y);
-      ctx.lineTo(end.x, end.y);
-      ctx.stroke();
-    } else if (brushSettings.shapeType === 'rect') {
-      ctx.rect(start.x, start.y, dx, dy);
-      if (brushSettings.shapeFilled) ctx.fill();
-      else ctx.stroke();
-    } else if (brushSettings.shapeType === 'ellipse') {
-      ctx.ellipse(cx, cy, Math.abs(dx / 2), Math.abs(dy / 2), 0, 0, Math.PI * 2);
-      if (brushSettings.shapeFilled) ctx.fill();
-      else ctx.stroke();
-    } else if (brushSettings.shapeType === 'triangle') {
-      ctx.moveTo(cx, start.y);
-      ctx.lineTo(end.x, end.y);
-      ctx.lineTo(start.x, end.y);
-      ctx.closePath();
-      if (brushSettings.shapeFilled) ctx.fill();
-      else ctx.stroke();
-    } else if (brushSettings.shapeType === 'star') {
-      const rOuter = Math.hypot(dx, dy) / 2;
-      const rInner = rOuter * 0.45;
-      for (let i = 0; i < 10; i++) {
-        const r = i % 2 === 0 ? rOuter : rInner;
-        const a = (i * Math.PI) / 5 - Math.PI / 2;
-        const px = cx + Math.cos(a) * r;
-        const py = cy + Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      if (brushSettings.shapeFilled) ctx.fill();
-      else ctx.stroke();
-    } else if (brushSettings.shapeType === 'arrow') {
-      const headLen = Math.max(12, Math.hypot(dx, dy) * 0.22);
-      const angle = Math.atan2(dy, dx);
-      ctx.moveTo(start.x, start.y);
-      ctx.lineTo(end.x, end.y);
-      ctx.lineTo(end.x - headLen * Math.cos(angle - Math.PI / 6), end.y - headLen * Math.sin(angle - Math.PI / 6));
-      ctx.moveTo(end.x, end.y);
-      ctx.lineTo(end.x - headLen * Math.cos(angle + Math.PI / 6), end.y - headLen * Math.sin(angle + Math.PI / 6));
-      ctx.stroke();
-    }
-    ctx.restore();
+    renderShapePrimitive(
+      ctx,
+      brushSettings.shapeType,
+      start,
+      end,
+      project.width,
+      project.height,
+      brushSettings,
+      { symmetry }
+    );
   };
 
   const activeLayer = project.layers.find((l) => l.id === project.activeLayerId);
@@ -561,19 +465,17 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
       const buf = activeLayerCanvasRef.current;
       if (!buf) return;
       const ctx = buf.getContext('2d')!;
-      const imgData = ctx.getImageData(0, 0, project.width, project.height);
-      const fillColor = hexToRgba(brushSettings.color, Math.round(brushSettings.opacity * 255));
-      const changed = floodFillPixels(
-        imgData.data,
+      const changed = applyFloodFillOnContext(
+        ctx,
         project.width,
         project.height,
         pt.x,
         pt.y,
-        fillColor,
+        brushSettings.color,
+        brushSettings.opacity,
         brushSettings.fillTolerance
       );
       if (changed > 0) {
-        ctx.putImageData(imgData, 0, 0);
         onCommitLayerCanvas(buf.toDataURL('image/png'));
       }
       return;
@@ -700,14 +602,7 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
     const buf = activeLayerCanvasRef.current;
     if (!buf) return;
     const ctx = buf.getContext('2d')!;
-    ctx.save();
-    ctx.fillStyle = brushSettings.color;
-    ctx.globalAlpha = brushSettings.opacity;
-    ctx.font = `${brushSettings.textBold ? '700' : '500'} ${brushSettings.textSize}px "${brushSettings.textFont}", "Readex Pro", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(textInput.value.trim(), textInput.x, textInput.y);
-    ctx.restore();
+    renderTextPrimitive(ctx, textInput.value, textInput.x, textInput.y, brushSettings);
     onCommitLayerCanvas(buf.toDataURL('image/png'));
     setTextInput(null);
   };
@@ -793,52 +688,54 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
       </div>
 
       {/* Slim inline canvas status & zoom bar seated BELOW the preview surface (never covering it) */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 px-3 pb-1 text-xs">
-        <div className="min-w-0 truncate">
-          {activeLayer?.locked && !isPlaying ? (
-            <span className="font-medium text-amber-700">
-              الطبقة الحالية ({activeLayer.name}) مقفلة — افتح القفل للرسم عليها
-            </span>
-          ) : (
-            <span className="text-zinc-500">
-              {activeLayer?.name ?? 'ink'} · إطار {displayFrameIndex + 1} من {project.frames.length}
-            </span>
-          )}
-        </div>
+      {showStatusBar && (
+        <div className="flex h-9 shrink-0 items-center justify-between gap-2 px-3 pb-1 text-xs">
+          <div className="min-w-0 truncate">
+            {activeLayer?.locked && !isPlaying ? (
+              <span className="font-medium text-amber-700">
+                الطبقة الحالية ({activeLayer.name}) مقفلة — افتح القفل للرسم عليها
+              </span>
+            ) : (
+              <span className="text-zinc-500">
+                {activeLayer?.name ?? 'ink'} · إطار {displayFrameIndex + 1} من {project.frames.length}
+              </span>
+            )}
+          </div>
 
-        <div className="flex shrink-0 items-center gap-1 rounded-lg bg-white/90 px-1 py-0.5 border border-zinc-200/80">
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Number(Math.max(0.25, z - 0.15).toFixed(2)))}
-            aria-label="تصغير اللوحة"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span
-            dir="ltr"
-            className="min-w-[40px] text-center font-mono text-[11px] font-medium text-zinc-600 tabular-nums"
-          >
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Number(Math.min(3.5, z + 0.15).toFixed(2)))}
-            aria-label="تكبير اللوحة"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={resetView}
-            aria-label="إعادة ضبط العرض"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1 rounded-lg bg-white/90 px-1 py-0.5 border border-zinc-200/80">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Number(Math.max(0.25, z - 0.15).toFixed(2)))}
+              aria-label="تصغير اللوحة"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span
+              dir="ltr"
+              className="min-w-[40px] text-center font-mono text-[11px] font-medium text-zinc-600 tabular-nums"
+            >
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Number(Math.min(3.5, z + 0.15).toFixed(2)))}
+              aria-label="تكبير اللوحة"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={resetView}
+              aria-label="إعادة ضبط العرض"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

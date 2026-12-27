@@ -26,6 +26,18 @@ import {
   FilePlus2,
   LayoutGrid,
   Settings,
+  Maximize2,
+  Minimize2,
+  ChevronUp,
+  ChevronDown,
+  Play,
+  Pause,
+  PanelTopClose,
+  PanelTopOpen,
+  PanelBottomClose,
+  PanelBottomOpen,
+  PanelRightClose,
+  PanelRightOpen,
 } from 'lucide-react';
 import {
   AnimationProject,
@@ -58,7 +70,7 @@ import {
   updateLayer,
   updateProjectMeta,
 } from '../utils/projectOps';
-import { clampFps, expandFramesWithHold, getNextFrameIndex } from '../utils/timecode';
+import { clampFps, expandFramesWithHold, formatTimecode, getNextFrameIndex, toArabicDigits } from '../utils/timecode';
 import { drawAudioWaveform } from '../utils/canvasRender';
 import { StudioCanvas } from './StudioCanvas';
 import { StudioTimeline } from './StudioTimeline';
@@ -70,6 +82,26 @@ import { StoryboardModal } from './StoryboardModal';
 import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { ConfirmDialog } from './ConfirmDialog';
 
+export interface StudioAgentControls {
+  getBrushSettings: () => BrushSettings;
+  setBrushSettings: (patch: Partial<BrushSettings>) => void;
+  getActiveTool: () => ToolType;
+  setActiveTool: (tool: ToolType) => void;
+  getSymmetry: () => SymmetryMode;
+  setSymmetry: (mode: SymmetryMode) => void;
+  getShowGrid: () => boolean;
+  setShowGrid: (show: boolean) => void;
+  getStudioMode: () => StudioMode;
+  setStudioMode: (mode: StudioMode) => void;
+  getIsPlaying: () => boolean;
+  setPlaying: (playing: boolean, loop?: boolean) => void;
+  getUndoCount: () => number;
+  getRedoCount: () => number;
+  pushUndoSnapshot: (snapshot: AnimationProject) => void;
+  undo: () => boolean;
+  redo: () => boolean;
+}
+
 interface StudioViewProps {
   project: AnimationProject;
   accessToken: string | null;
@@ -79,6 +111,7 @@ interface StudioViewProps {
   onProjectChange: (next: AnimationProject) => void;
   onOpenProjectFromDrive: (project: AnimationProject) => void;
   onExit: () => void;
+  agentControlsRef?: React.MutableRefObject<StudioAgentControls | null>;
 }
 
 export const StudioView: React.FC<StudioViewProps> = ({
@@ -90,6 +123,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   onProjectChange,
   onOpenProjectFromDrive,
   onExit,
+  agentControlsRef,
 }) => {
   const [studioMode, setStudioMode] = useState<StudioMode>('classic');
   const [activeTool, setActiveTool] = useState<ToolType>('brush');
@@ -107,6 +141,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteFrame, setConfirmDeleteFrame] = useState(false);
+
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+  const [timelineCollapsed, setTimelineCollapsed] = useState(false);
+  const [layersCollapsed, setLayersCollapsed] = useState(false);
+  const [actionsCollapsed, setActionsCollapsed] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
@@ -142,6 +182,103 @@ export const StudioView: React.FC<StudioViewProps> = ({
       setDisplayFrameIndex(project.activeFrameIndex);
     }
   }, [project.activeFrameIndex, isPlaying]);
+
+  // Keep live refs for external AI agent bridge (prevents stale closures)
+  const brushRef = useRef(brushSettings);
+  const toolRef = useRef(activeTool);
+  const symmetryRef = useRef(symmetry);
+  const showGridRef = useRef(showGrid);
+  const studioModeRef = useRef(studioMode);
+  const isPlayingRef = useRef(isPlaying);
+  const undoStackRef = useRef(undoStack);
+  const redoStackRef = useRef(redoStack);
+  const projectRef = useRef(project);
+
+  brushRef.current = brushSettings;
+  toolRef.current = activeTool;
+  symmetryRef.current = symmetry;
+  showGridRef.current = showGrid;
+  studioModeRef.current = studioMode;
+  isPlayingRef.current = isPlaying;
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
+  projectRef.current = project;
+
+  useEffect(() => {
+    if (!agentControlsRef) return;
+    agentControlsRef.current = {
+      getBrushSettings: () => brushRef.current,
+      setBrushSettings: (patch) => {
+        const next = { ...brushRef.current, ...patch };
+        brushRef.current = next;
+        setBrushSettings(next);
+      },
+      getActiveTool: () => toolRef.current,
+      setActiveTool: (tool) => {
+        toolRef.current = tool;
+        setActiveTool(tool);
+      },
+      getSymmetry: () => symmetryRef.current,
+      setSymmetry: (mode) => {
+        symmetryRef.current = mode;
+        setSymmetry(mode);
+      },
+      getShowGrid: () => showGridRef.current,
+      setShowGrid: (show) => {
+        showGridRef.current = show;
+        setShowGrid(show);
+      },
+      getStudioMode: () => studioModeRef.current,
+      setStudioMode: (mode) => {
+        studioModeRef.current = mode;
+        setStudioMode(mode);
+      },
+      getIsPlaying: () => isPlayingRef.current,
+      setPlaying: (playing, nextLoop) => {
+        isPlayingRef.current = playing;
+        setIsPlaying(playing);
+        if (typeof nextLoop === 'boolean') setLoop(nextLoop);
+      },
+      getUndoCount: () => undoStackRef.current.length,
+      getRedoCount: () => redoStackRef.current.length,
+      pushUndoSnapshot: (snapshot) => {
+        const nextUndo = [...undoStackRef.current.slice(-24), snapshot];
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = [];
+        setUndoStack(nextUndo);
+        setRedoStack([]);
+      },
+      undo: () => {
+        const stack = undoStackRef.current;
+        if (stack.length === 0) return false;
+        const previous = stack[stack.length - 1];
+        const nextUndo = stack.slice(0, -1);
+        const nextRedo = [...redoStackRef.current.slice(-24), projectRef.current];
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = nextRedo;
+        setUndoStack(nextUndo);
+        setRedoStack(nextRedo);
+        onProjectChange(previous);
+        return true;
+      },
+      redo: () => {
+        const stack = redoStackRef.current;
+        if (stack.length === 0) return false;
+        const nextProj = stack[stack.length - 1];
+        const nextRedo = stack.slice(0, -1);
+        const nextUndo = [...undoStackRef.current.slice(-24), projectRef.current];
+        redoStackRef.current = nextRedo;
+        undoStackRef.current = nextUndo;
+        setRedoStack(nextRedo);
+        setUndoStack(nextUndo);
+        onProjectChange(nextProj);
+        return true;
+      },
+    };
+    return () => {
+      agentControlsRef.current = null;
+    };
+  }, [agentControlsRef, onProjectChange]);
 
   const applyWithUndo = useCallback(
     (updater: (p: AnimationProject) => AnimationProject) => {
@@ -189,8 +326,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
     const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, project.fps)));
 
     if (project.audioTrack && !muted) {
-      if (!audioRef.current || audioRef.current.src !== project.audioTrack.dataUrl) {
-        audioRef.current = new Audio(project.audioTrack.dataUrl);
+      if (
+        !audioRef.current ||
+        audioRef.current.dataset.trackId !== project.audioTrack.id
+      ) {
+        const audio = new Audio(project.audioTrack.dataUrl);
+        audio.dataset.trackId = project.audioTrack.id;
+        audioRef.current = audio;
       }
       audioRef.current.volume = project.audioTrack.volume;
       audioRef.current.currentTime = Math.max(0, project.activeFrameIndex / Math.max(1, project.fps));
@@ -293,11 +435,18 @@ export const StudioView: React.FC<StudioViewProps> = ({
           ...project,
           onionSkin: { ...project.onionSkin, enabled: !project.onionSkin.enabled },
         });
+      } else if (e.key.toLowerCase() === 'f') {
+        setBrushPopoverOpen(false);
+        setMorePopoverOpen(false);
+        setTopMenuOpen(false);
+        setFocusMode((v) => !v);
+      } else if (e.key === 'Escape' && focusMode && !exportOpen && !driveOpen && !storyboardOpen && !settingsOpen && !confirmDeleteFrame) {
+        setFocusMode(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, handleStepFrame, onProjectChange, project]);
+  }, [handleUndo, handleRedo, handleStepFrame, onProjectChange, project, focusMode, exportOpen, driveOpen, storyboardOpen, settingsOpen, confirmDeleteFrame]);
 
   const handleColorPick = (color: string) => {
     setBrushSettings((s) => ({ ...s, color }));
@@ -433,61 +582,109 @@ export const StudioView: React.FC<StudioViewProps> = ({
         className="hidden"
       />
 
-      {/* Top Studio Header matching FlipaClip screenshots */}
-      <header className="relative z-40 flex h-[56px] shrink-0 items-center justify-between border-b border-zinc-200/70 bg-white px-3 md:px-5">
-        <div className="flex items-center gap-1.5">
+      {/* Preview-only focus mode slim strip (strictly outside canvas) */}
+      {focusMode ? (
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white px-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsPlaying((p) => !p)}
+              aria-label={isPlaying ? 'إيقاف التشغيل' : 'تشغيل الرسوم المتحركة'}
+              className="flex h-7 w-8 items-center justify-center rounded-lg bg-[#1E1E24] text-white transition-colors hover:bg-[#FF4B72]"
+            >
+              {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+            </button>
+            <span
+              dir="ltr"
+              className="rounded-md bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E1E24] tabular-nums"
+            >
+              {formatTimecode(displayFrameIndex, project.fps)}
+            </span>
+            <span className="text-[11px] font-semibold text-zinc-500 tabular-nums">
+              {toArabicDigits(displayFrameIndex + 1)} / {toArabicDigits(project.frames.length)}
+            </span>
+          </div>
+
           <button
             type="button"
-            onClick={onExit}
-            aria-label="العودة للمشاريع"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1E1E24] transition-colors hover:bg-zinc-100"
+            onClick={() => setFocusMode(false)}
+            aria-label="إظهار لوحات الأدوات"
+            className="flex h-7 items-center gap-1.5 rounded-lg bg-[#FF4B72] px-3 text-[11px] font-semibold text-white shadow-xs transition-colors hover:bg-[#e53e63] whitespace-nowrap"
           >
-            <X className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setDriveOpen(true)}
-            aria-label="Google Drive"
-            title="حفظ وفتح من Google Drive"
-            className="flex h-10 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-[#FF4B72] transition-colors hover:bg-[#FF4B72]/8 whitespace-nowrap"
-          >
-            <Cloud className="h-5 w-5" />
-            <span className="hidden sm:inline">Drive</span>
+            <Minimize2 className="h-3.5 w-3.5" />
+            <span>إظهار الأدوات</span>
           </button>
         </div>
+      ) : (
+        /* Top Studio Header matching FlipaClip screenshots */
+        <header className="relative z-40 flex h-[56px] shrink-0 items-center justify-between border-b border-zinc-200/70 bg-white px-3 md:px-5">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label="العودة للمشاريع"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1E1E24] transition-colors hover:bg-zinc-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDriveOpen(true)}
+              aria-label="Google Drive"
+              title="حفظ وفتح من Google Drive"
+              className="flex h-10 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-[#FF4B72] transition-colors hover:bg-[#FF4B72]/8 whitespace-nowrap"
+            >
+              <Cloud className="h-5 w-5" />
+              <span className="hidden sm:inline">Drive</span>
+            </button>
+          </div>
 
-        {/* Center mode switcher pill (كلاسيكي / استوديو) */}
-        <button
-          type="button"
-          onClick={() => setStudioMode((m) => (m === 'classic' ? 'studio' : 'classic'))}
-          aria-label="تبديل نمط الاستوديو"
-          className="flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold text-[#1E1E24] transition-colors hover:bg-zinc-100"
-        >
-          <Layers className="h-4 w-4 text-[#1E1E24]" />
-          <span className="whitespace-nowrap">{studioMode === 'classic' ? 'كلاسيكي' : 'استوديو'}</span>
-        </button>
-
-        {/* Export / Slides / More */}
-        <div className="relative flex items-center gap-1">
+          {/* Center mode switcher pill (كلاسيكي / استوديو) */}
           <button
             type="button"
-            onClick={() => {
-              setExportInitialFormat('gif');
-              setExportOpen(true);
-            }}
-            aria-label="تصدير ومشاركة"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#FF4B72] transition-colors hover:bg-[#FF4B72]/10"
+            onClick={() => setStudioMode((m) => (m === 'classic' ? 'studio' : 'classic'))}
+            aria-label="تبديل نمط الاستوديو"
+            className="flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold text-[#1E1E24] transition-colors hover:bg-zinc-100"
           >
-            <Share2 className="h-5 w-5" />
+            <Layers className="h-4 w-4 text-[#1E1E24]" />
+            <span className="whitespace-nowrap">{studioMode === 'classic' ? 'كلاسيكي' : 'استوديو'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setTopMenuOpen((v) => !v)}
-            aria-label="قائمة المشروع"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1E1E24] transition-colors hover:bg-zinc-100"
-          >
-            <MoreVertical className="h-5 w-5" />
-          </button>
+
+          {/* Preview-only / Export / More */}
+          <div className="relative flex items-center gap-0.5 sm:gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setBrushPopoverOpen(false);
+                setMorePopoverOpen(false);
+                setTopMenuOpen(false);
+                setFocusMode(true);
+              }}
+              title="ملء شاشة المعاينة (F)"
+              aria-label="ملء شاشة المعاينة"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-[#1E1E24]"
+            >
+              <Maximize2 className="h-[18px] w-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExportInitialFormat('gif');
+                setExportOpen(true);
+              }}
+              aria-label="تصدير ومشاركة"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#FF4B72] transition-colors hover:bg-[#FF4B72]/10"
+            >
+              <Share2 className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setTopMenuOpen((v) => !v)}
+              aria-label="قائمة المشروع"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1E1E24] transition-colors hover:bg-zinc-100"
+            >
+              <MoreVertical className="h-5 w-5" />
+            </button>
 
           {topMenuOpen && (
             <div className="absolute left-0 top-12 z-50 w-56 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-xl">
@@ -547,6 +744,52 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <Presentation className="h-4 w-4 text-[#FF4B72]" />
                 <span>تصدير إلى Google Slides</span>
               </button>
+              <div className="my-1 border-t border-zinc-100" />
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  setToolbarCollapsed((v) => !v);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-medium text-[#1E1E24] hover:bg-zinc-100"
+              >
+                {toolbarCollapsed ? <PanelTopOpen className="h-4 w-4 text-[#FF4B72]" /> : <PanelTopClose className="h-4 w-4 text-zinc-500" />}
+                <span>{toolbarCollapsed ? 'إظهار شريط الأدوات' : 'طي شريط الأدوات'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  setLayersCollapsed((v) => !v);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-medium text-[#1E1E24] hover:bg-zinc-100"
+              >
+                {layersCollapsed ? <PanelRightOpen className="h-4 w-4 text-[#FF4B72]" /> : <PanelRightClose className="h-4 w-4 text-zinc-500" />}
+                <span>{layersCollapsed ? 'إظهار الطبقات' : 'طي الطبقات'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  setTimelineCollapsed((v) => !v);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-medium text-[#1E1E24] hover:bg-zinc-100"
+              >
+                {timelineCollapsed ? <PanelBottomOpen className="h-4 w-4 text-[#FF4B72]" /> : <PanelBottomClose className="h-4 w-4 text-zinc-500" />}
+                <span>{timelineCollapsed ? 'إظهار الخط الزمني' : 'طي الخط الزمني'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  setActionsCollapsed((v) => !v);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-medium text-[#1E1E24] hover:bg-zinc-100"
+              >
+                {actionsCollapsed ? <ChevronUp className="h-4 w-4 text-[#FF4B72]" /> : <ChevronDown className="h-4 w-4 text-zinc-500" />}
+                <span>{actionsCollapsed ? 'إظهار شريط الإجراءات' : 'طي شريط الإجراءات'}</span>
+              </button>
+              <div className="my-1 border-t border-zinc-100" />
               <button
                 type="button"
                 onClick={() => {
@@ -562,81 +805,116 @@ export const StudioView: React.FC<StudioViewProps> = ({
           )}
         </div>
       </header>
+      )}
 
       {/* Floating Rounded Drawing Toolbar matching FlipaClip screenshots */}
-      <div className="relative z-30 flex justify-center bg-[#F6F6F8] px-2 pt-2 pb-1 sm:px-3 sm:pt-2.5">
-        <div
-          role="toolbar"
-          aria-label="أدوات الرسم"
-          className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[20px] border border-zinc-200/70 bg-white px-1.5 py-1.5 shadow-[0_6px_22px_rgba(30,30,36,0.06)] sm:gap-1 sm:rounded-[22px] sm:px-2"
-        >
-          <span className="hidden h-9 w-6 shrink-0 items-center justify-center text-zinc-300 sm:flex" aria-hidden="true">
-            <GripVertical className="h-4 w-4" />
-          </span>
+      {!focusMode && (
+        toolbarCollapsed ? (
+          <div className="flex h-8 shrink-0 items-center justify-center bg-[#F6F6F8] px-3">
+            <button
+              type="button"
+              onClick={() => setToolbarCollapsed(false)}
+              aria-label="إظهار شريط الأدوات"
+              className="flex h-6 items-center gap-1.5 rounded-full border border-zinc-200/90 bg-white px-3 text-[11px] font-semibold text-zinc-600 shadow-xs transition-colors hover:border-[#FF4B72]/50 hover:text-[#FF4B72]"
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full border border-zinc-200"
+                style={{ backgroundColor: brushSettings.color }}
+              />
+              <span>إظهار شريط الأدوات</span>
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="relative z-30 flex justify-center bg-[#F6F6F8] px-1.5 pt-2 pb-1 sm:px-3 sm:pt-2.5">
+            <div
+              role="toolbar"
+              aria-label="أدوات الرسم"
+              className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[20px] border border-zinc-200/70 bg-white px-1.5 py-1.5 shadow-[0_6px_22px_rgba(30,30,36,0.06)] sm:gap-1 sm:rounded-[22px] sm:px-2"
+            >
+              <span className="hidden h-9 w-6 shrink-0 items-center justify-center text-zinc-300 sm:flex" aria-hidden="true">
+                <GripVertical className="h-4 w-4" />
+              </span>
 
-          {toolButtons.map((tool) => {
-            const Icon = tool.icon;
-            const active = activeTool === tool.id;
-            return (
+              {toolButtons.map((tool) => {
+                const Icon = tool.icon;
+                const active = activeTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    title={tool.label}
+                    aria-label={tool.label}
+                    aria-pressed={active}
+                    onClick={() => handleToolClick(tool.id)}
+                    className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all duration-150 sm:h-11 sm:w-11 sm:rounded-2xl ${
+                      active
+                        ? 'bg-[#FF4B72] text-white shadow-sm shadow-[#FF4B72]/35'
+                        : 'text-[#1E1E24] hover:bg-zinc-100'
+                    }`}
+                  >
+                    <Icon className="h-[17px] w-[17px] sm:h-5 sm:w-5" />
+                    {tool.id === 'brush' && !active && (
+                      <span
+                        className="absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full border border-white"
+                        style={{ backgroundColor: brushSettings.color }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+
               <button
-                key={tool.id}
                 type="button"
-                title={tool.label}
-                aria-label={tool.label}
-                aria-pressed={active}
-                onClick={() => handleToolClick(tool.id)}
-                className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all duration-150 sm:h-11 sm:w-11 sm:rounded-2xl ${
-                  active
-                    ? 'bg-[#FF4B72] text-white shadow-sm shadow-[#FF4B72]/35'
-                    : 'text-[#1E1E24] hover:bg-zinc-100'
+                title="أدوات وإعدادات إضافية"
+                aria-label="أدوات وإعدادات إضافية"
+                onClick={() => {
+                  setMorePopoverOpen((v) => !v);
+                  setBrushPopoverOpen(false);
+                }}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors sm:h-11 sm:w-11 sm:rounded-2xl ${
+                  morePopoverOpen || activeTool === 'shape' || activeTool === 'eyedropper'
+                    ? 'bg-zinc-200 text-[#1E1E24]'
+                    : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200'
                 }`}
               >
-                <Icon className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
-                {tool.id === 'brush' && !active && (
-                  <span
-                    className="absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full border border-white"
-                    style={{ backgroundColor: brushSettings.color }}
-                  />
-                )}
+                <MoreHorizontal className="h-[17px] w-[17px] sm:h-5 sm:w-5" />
               </button>
-            );
-          })}
 
-          <button
-            type="button"
-            title="أدوات وإعدادات إضافية"
-            aria-label="أدوات وإعدادات إضافية"
-            onClick={() => {
-              setMorePopoverOpen((v) => !v);
-              setBrushPopoverOpen(false);
-            }}
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors sm:h-11 sm:w-11 sm:rounded-2xl ${
-              morePopoverOpen || activeTool === 'shape' || activeTool === 'eyedropper'
-                ? 'bg-zinc-200 text-[#1E1E24]'
-                : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200'
-            }`}
-          >
-            <MoreHorizontal className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
-          </button>
+              {/* Compact color swatch quick button */}
+              <button
+                type="button"
+                aria-label="تغيير لون الفرشاة"
+                onClick={() => {
+                  setActiveTool('brush');
+                  setBrushPopoverOpen((v) => !v);
+                  setMorePopoverOpen(false);
+                }}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-zinc-200 p-0.5 transition-transform hover:scale-105 sm:h-9 sm:w-9"
+              >
+                <span
+                  className="h-full w-full rounded-full"
+                  style={{ backgroundColor: brushSettings.color }}
+                />
+              </button>
 
-          {/* Compact color swatch quick button */}
-          <button
-            type="button"
-            aria-label="تغيير لون الفرشاة"
-            onClick={() => {
-              setActiveTool('brush');
-              setBrushPopoverOpen((v) => !v);
-              setMorePopoverOpen(false);
-            }}
-            className="mr-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-zinc-200 p-0.5 transition-transform hover:scale-105 sm:h-9 sm:w-9"
-          >
-            <span
-              className="h-full w-full rounded-full"
-              style={{ backgroundColor: brushSettings.color }}
-            />
-          </button>
-        </div>
-      </div>
+              <button
+                type="button"
+                title="طي شريط الأدوات"
+                aria-label="طي شريط الأدوات"
+                onClick={() => {
+                  setBrushPopoverOpen(false);
+                  setMorePopoverOpen(false);
+                  setToolbarCollapsed(true);
+                }}
+                className="flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-[#1E1E24] sm:h-9 sm:w-8"
+              >
+                <ChevronUp className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )
+      )}
 
       {/* Main Canvas Stage */}
       <StudioCanvas
@@ -654,65 +932,86 @@ export const StudioView: React.FC<StudioViewProps> = ({
           showToast(`تم التقاط اللون ${hex}`);
         }}
         canvasRefExternal={canvasApiRef}
+        showStatusBar={!focusMode}
       />
 
       {/* Timeline (Classic or Compact Studio) */}
-      <StudioTimeline
-        project={project}
-        mode={studioMode}
-        isPlaying={isPlaying}
-        loop={loop}
-        muted={muted}
-        displayFrameIndex={displayFrameIndex}
-        onTogglePlay={() => setIsPlaying((p) => !p)}
-        onToggleLoop={() => setLoop((l) => !l)}
-        onToggleMute={() => setMuted((m) => !m)}
-        onSelectFrame={handleSelectFrame}
-        onAddFrame={() => applyWithUndo((p) => addFrameAfter(p, p.activeFrameIndex))}
-        onDuplicateFrame={(idx) => {
-          applyWithUndo((p) => duplicateFrameAt(p, idx));
-          showToast('تمت مضاعفة الإطار');
-        }}
-        onDeleteFrame={(idx) => {
-          if (idx === project.activeFrameIndex) {
-            setConfirmDeleteFrame(true);
-          } else {
-            applyWithUndo((p) => deleteFrameAt(p, idx));
+      {!focusMode && (
+        <StudioTimeline
+          project={project}
+          mode={studioMode}
+          isPlaying={isPlaying}
+          loop={loop}
+          muted={muted}
+          displayFrameIndex={displayFrameIndex}
+          onTogglePlay={() => setIsPlaying((p) => !p)}
+          onToggleLoop={() => setLoop((l) => !l)}
+          onToggleMute={() => setMuted((m) => !m)}
+          onSelectFrame={handleSelectFrame}
+          onAddFrame={() => applyWithUndo((p) => addFrameAfter(p, p.activeFrameIndex))}
+          onDuplicateFrame={(idx) => {
+            applyWithUndo((p) => duplicateFrameAt(p, idx));
+            showToast('تمت مضاعفة الإطار');
+          }}
+          onDeleteFrame={(idx) => {
+            if (idx === project.activeFrameIndex) {
+              setConfirmDeleteFrame(true);
+            } else {
+              applyWithUndo((p) => deleteFrameAt(p, idx));
+            }
+          }}
+          onReorderFrame={(from, to) => applyWithUndo((p) => reorderFrame(p, from, to))}
+          onSetFrameHold={(idx, hold) => onProjectChange(setFrameHold(project, idx, hold))}
+          onStepFrame={handleStepFrame}
+          onFpsChange={(fps) => onProjectChange({ ...project, fps: clampFps(fps), updatedAt: Date.now() })}
+          onSelectLayer={(layerId) => onProjectChange({ ...project, activeLayerId: layerId })}
+          onAddLayer={() => applyWithUndo((p) => addLayer(p))}
+          onDuplicateLayer={(layerId) => {
+            applyWithUndo((p) => duplicateLayer(p, layerId));
+            showToast('تمت مضاعفة الطبقة');
+          }}
+          onReorderLayer={(from, to) => applyWithUndo((p) => reorderLayer(p, from, to))}
+          onRenameLayer={(layerId, newName) => onProjectChange(renameLayer(project, layerId, newName))}
+          onToggleLayerVisibility={(layerId) => onProjectChange(toggleLayerVisibility(project, layerId))}
+          onToggleLayerLock={(layerId) => onProjectChange(toggleLayerLock(project, layerId))}
+          onDeleteLayer={(layerId) => applyWithUndo((p) => deleteLayer(p, layerId))}
+          onLayerOpacityChange={(layerId, opacity) =>
+            onProjectChange(updateLayer(project, layerId, { opacity }))
           }
-        }}
-        onReorderFrame={(from, to) => applyWithUndo((p) => reorderFrame(p, from, to))}
-        onSetFrameHold={(idx, hold) => onProjectChange(setFrameHold(project, idx, hold))}
-        onStepFrame={handleStepFrame}
-        onFpsChange={(fps) => onProjectChange({ ...project, fps: clampFps(fps), updatedAt: Date.now() })}
-        onSelectLayer={(layerId) => onProjectChange({ ...project, activeLayerId: layerId })}
-        onAddLayer={() => applyWithUndo((p) => addLayer(p))}
-        onDuplicateLayer={(layerId) => {
-          applyWithUndo((p) => duplicateLayer(p, layerId));
-          showToast('تمت مضاعفة الطبقة');
-        }}
-        onReorderLayer={(from, to) => applyWithUndo((p) => reorderLayer(p, from, to))}
-        onRenameLayer={(layerId, newName) => onProjectChange(renameLayer(project, layerId, newName))}
-        onToggleLayerVisibility={(layerId) => onProjectChange(toggleLayerVisibility(project, layerId))}
-        onToggleLayerLock={(layerId) => onProjectChange(toggleLayerLock(project, layerId))}
-        onDeleteLayer={(layerId) => applyWithUndo((p) => deleteLayer(p, layerId))}
-        onLayerOpacityChange={(layerId, opacity) =>
-          onProjectChange(updateLayer(project, layerId, { opacity }))
-        }
-        onRemoveAudio={() => onProjectChange({ ...project, audioTrack: null, updatedAt: Date.now() })}
-      />
+          onRemoveAudio={() => onProjectChange({ ...project, audioTrack: null, updatedAt: Date.now() })}
+          collapsed={timelineCollapsed}
+          onToggleCollapsed={() => setTimelineCollapsed((v) => !v)}
+          layersCollapsed={layersCollapsed}
+          onToggleLayersCollapsed={() => setLayersCollapsed((v) => !v)}
+        />
+      )}
 
       {/* Bottom Action Bar matching FlipaClip screenshots */}
+      {!focusMode && (
+        actionsCollapsed ? (
+          <div className="flex h-8 shrink-0 items-center justify-center border-t border-zinc-200/80 bg-white px-3">
+            <button
+              type="button"
+              onClick={() => setActionsCollapsed(false)}
+              aria-label="إظهار شريط الإجراءات"
+              className="flex h-6 items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-[#1E1E24]"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+              <span>إظهار شريط الإجراءات</span>
+            </button>
+          </div>
+        ) : (
       <nav
         aria-label="إجراءات الإطار والتحرير"
-        className="flex h-[62px] shrink-0 items-center justify-around border-t border-zinc-200/80 bg-white px-2 overflow-x-auto"
+        className="flex h-[62px] shrink-0 items-center justify-around border-t border-zinc-200/80 bg-white px-1 sm:px-2 overflow-x-auto"
       >
         <button
           type="button"
           onClick={handleUndo}
           disabled={undoStack.length === 0}
-          className="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 disabled:opacity-35 whitespace-nowrap"
+          className="flex min-w-[44px] sm:min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 disabled:opacity-35 whitespace-nowrap"
         >
-          <Undo2 className="h-5 w-5" />
+          <Undo2 className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
           <span>تراجع</span>
         </button>
 
@@ -720,18 +1019,18 @@ export const StudioView: React.FC<StudioViewProps> = ({
           type="button"
           onClick={handleRedo}
           disabled={redoStack.length === 0}
-          className="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 disabled:opacity-35 whitespace-nowrap"
+          className="flex min-w-[44px] sm:min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 disabled:opacity-35 whitespace-nowrap"
         >
-          <Redo2 className="h-5 w-5" />
+          <Redo2 className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
           <span>إعادة</span>
         </button>
 
         <button
           type="button"
           onClick={handleCopy}
-          className="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
+          className="flex min-w-[42px] sm:min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
         >
-          <Copy className="h-5 w-5" />
+          <Copy className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
           <span>نسخ</span>
         </button>
 
@@ -739,18 +1038,18 @@ export const StudioView: React.FC<StudioViewProps> = ({
           type="button"
           onClick={handlePaste}
           disabled={!clipboardLayerUrl}
-          className="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 disabled:opacity-35 whitespace-nowrap"
+          className="flex min-w-[42px] sm:min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 disabled:opacity-35 whitespace-nowrap"
         >
-          <ClipboardPaste className="h-5 w-5" />
+          <ClipboardPaste className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
           <span>لصق</span>
         </button>
 
         <button
           type="button"
           onClick={() => imgInputRef.current?.click()}
-          className="flex min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
+          className="flex min-w-[52px] sm:min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
         >
-          <ImagePlus className="h-5 w-5" />
+          <ImagePlus className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
           <span>صورة/فيديو</span>
         </button>
 
@@ -758,9 +1057,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
           <button
             type="button"
             onClick={() => audioInputRef.current?.click()}
-            className="flex min-w-[64px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
+            className="flex min-w-[54px] sm:min-w-[64px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
           >
-            <Music className="h-5 w-5" />
+            <Music className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
             <span>ملف صوتي</span>
           </button>
         ) : (
@@ -770,9 +1069,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
               canvasApiRef.current?.selectAll();
               setActiveTool('lasso');
             }}
-            className="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
+            className="flex min-w-[44px] sm:min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
           >
-            <SquareDashedMousePointer className="h-5 w-5" />
+            <SquareDashedMousePointer className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
             <span>تحديد</span>
           </button>
         )}
@@ -780,12 +1079,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
         <button
           type="button"
           onClick={() => applyWithUndo((p) => clearLayerFrame(p, p.activeFrameIndex, p.activeLayerId))}
-          className="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
+          className="flex min-w-[42px] sm:min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 sm:px-2 py-1 text-[10px] font-medium text-[#1E1E24] transition-colors hover:bg-zinc-100 whitespace-nowrap"
         >
-          <Eraser className="h-5 w-5" />
+          <Eraser className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
           <span>مسح</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActionsCollapsed(true)}
+          title="طي شريط الإجراءات"
+          aria-label="طي شريط الإجراءات"
+          className="flex h-8 w-7 sm:h-9 sm:w-8 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-[#1E1E24]"
+        >
+          <ChevronDown className="h-4 w-4" />
+        </button>
       </nav>
+        )
+      )}
 
       {/* Popovers */}
       <BrushPopover
@@ -901,7 +1212,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
       {toast && (
         <div
           role="status"
-          className="pointer-events-none fixed bottom-[70px] left-1/2 z-[90] -translate-x-1/2 rounded-full bg-[#1E1E24] px-4 py-1.5 text-xs font-medium text-white shadow-lg"
+          className={`pointer-events-none fixed left-1/2 z-[90] -translate-x-1/2 rounded-full bg-[#1E1E24] px-4 py-1.5 text-xs font-medium text-white shadow-lg ${
+            focusMode || actionsCollapsed ? 'bottom-4' : 'bottom-[70px]'
+          }`}
         >
           {toast}
         </div>

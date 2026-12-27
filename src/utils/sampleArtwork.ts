@@ -16,200 +16,72 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   return [c, ctx];
 }
 
-function drawSquirrelPose(
-  inkCtx: CanvasRenderingContext2D,
-  hlCtx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  phase: number
-) {
-  // Normalized jumping squirrel silhouette inspired by classic animation exercises
-  const stretch = Math.sin(phase * Math.PI);
-  const bodyAngle = -0.35 + phase * 1.15;
-  const tailCurl = Math.sin(phase * Math.PI * 1.2) * 0.9;
+const SQUIRREL_WAVEFORM = [
+  0.02, 0.02, 0.06, 0.09, 0.11, 0.17, 1, 0.99, 0.32, 0.12, 0.1, 0.08,
+  0.05, 0.03, 0.04, 0.03, 0.01, 0, 0, 0, 0, 0, 0, 0,
+  0, 0.03, 0.08, 0.23, 0.62, 0.65, 0.31, 0.29, 0.1, 0.05, 0.05, 0.05,
+  0.03, 0.03, 0.02, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01, 0, 0, 0,
+];
 
-  // Ground shadow / contact line
-  inkCtx.save();
-  inkCtx.strokeStyle = 'rgba(30, 30, 36, 0.28)';
-  inkCtx.lineWidth = 2.5;
-  inkCtx.beginPath();
-  inkCtx.moveTo(cx - 160, 420);
-  inkCtx.lineTo(cx + 160, 420);
-  inkCtx.stroke();
-  inkCtx.restore();
+const SQUIRREL_NOTES: Record<number, string> = {
+  0: 'وضع البداية والاستعداد للانطلاق',
+  2: 'القفز وامتداد الجسم في الهواء',
+  4: 'ذروة القفزة والتحليق',
+  7: 'بداية الهبوط وتمديد الذيل',
+  10: 'ملامسة الأرض والانزلاق',
+  12: 'الاستقرار النهائي',
+};
 
-  const drawBodyParts = (ctx: CanvasRenderingContext2D, fillMode: boolean) => {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(bodyAngle);
-
-    // Bushy tail
-    ctx.beginPath();
-    ctx.moveTo(30, 0);
-    ctx.bezierCurveTo(
-      95,
-      -55 - tailCurl * 40,
-      165,
-      -70 + tailCurl * 30,
-      190,
-      -20 + tailCurl * 50
-    );
-    ctx.bezierCurveTo(
-      200,
-      20 + tailCurl * 40,
-      145,
-      38 + tailCurl * 25,
-      85,
-      18
-    );
-    ctx.bezierCurveTo(60, 14, 42, 16, 26, 12);
-    ctx.closePath();
-    if (fillMode) {
-      ctx.fillStyle = '#8FB4C2';
-      ctx.fill();
-      // Teal highlight along tail spine
-      ctx.strokeStyle = '#538699';
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.moveTo(45, -2);
-      ctx.quadraticCurveTo(120, -42 - tailCurl * 18, 175, -18 + tailCurl * 35);
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = '#1E1E24';
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    }
-
-    // Torso
-    ctx.beginPath();
-    ctx.ellipse(0, 6, 48 + stretch * 14, 24 - stretch * 4, 0.12, 0, Math.PI * 2);
-    if (fillMode) {
-      ctx.fillStyle = '#A6C7D4';
-      ctx.fill();
-    } else {
-      ctx.strokeStyle = '#1E1E24';
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    }
-
-    // Hind leg
-    ctx.beginPath();
-    ctx.moveTo(22, 14);
-    ctx.quadraticCurveTo(45, 50 - stretch * 22, 12, 58 - stretch * 18);
-    if (!fillMode) {
-      ctx.strokeStyle = '#1E1E24';
-      ctx.lineWidth = 5;
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = '#538699';
-      ctx.lineWidth = 10;
-      ctx.stroke();
-    }
-
-    // Front arms
-    ctx.beginPath();
-    ctx.moveTo(-30, 10);
-    ctx.quadraticCurveTo(-56, 36 - stretch * 20, -76, 42 - stretch * 24);
-    if (!fillMode) {
-      ctx.strokeStyle = '#1E1E24';
-      ctx.lineWidth = 4.5;
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = '#8FB4C2';
-      ctx.lineWidth = 9;
-      ctx.stroke();
-    }
-
-    // Head
-    ctx.beginPath();
-    ctx.ellipse(-54, -12, 24, 18, -0.25, 0, Math.PI * 2);
-    if (fillMode) {
-      ctx.fillStyle = '#B4D1DC';
-      ctx.fill();
-    } else {
-      ctx.strokeStyle = '#1E1E24';
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    }
-
-    // Ear
-    ctx.beginPath();
-    ctx.ellipse(-42, -32, 7, 13, 0.25, 0, Math.PI * 2);
-    if (fillMode) {
-      ctx.fillStyle = '#8FB4C2';
-      ctx.fill();
-    } else {
-      ctx.strokeStyle = '#1E1E24';
-      ctx.lineWidth = 3.5;
-      ctx.stroke();
-    }
-
-    // Nose & eye
-    if (!fillMode) {
-      ctx.fillStyle = '#1E1E24';
-      ctx.beginPath();
-      ctx.arc(-63, -15, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(-76, -11, 3.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.restore();
-  };
-
-  drawBodyParts(hlCtx, true);
-  drawBodyParts(inkCtx, false);
-}
-
-function createSquirrelProject(): AnimationProject {
+export function createSquirrelProject(): AnimationProject {
   const w = 960;
   const h = 540;
-  const inkId = makeId('layer');
-  const hlId = makeId('layer');
-  const frameCount = 12;
+  const inkId = 'squirrel_layer_ink';
+  const paintId = 'squirrel_layer_paint';
+  const frameCount = 13;
   const frames: Frame[] = [];
 
   for (let i = 0; i < frameCount; i++) {
-    const t = i / (frameCount - 1);
-    const arc = Math.sin(t * Math.PI);
-    const cx = 310 + t * 320;
-    const cy = 355 - arc * 185;
-    const [inkC, inkCtx] = makeCanvas(w, h);
-    const [hlC, hlCtx] = makeCanvas(w, h);
-    drawSquirrelPose(inkCtx, hlCtx, cx, cy, t);
+    const num = String(i + 1).padStart(2, '0');
     frames.push({
-      id: makeId('frame'),
+      id: `squirrel_frame_${num}`,
       layers: {
-        [inkId]: inkC.toDataURL('image/png'),
-        [hlId]: hlC.toDataURL('image/png'),
+        [inkId]: `/assets/squirrel/ink_${num}.png`,
+        [paintId]: `/assets/squirrel/paint_${num}.png`,
       },
-      note: i === 0 ? 'وضع البداية والاستعداد' : i === 5 ? 'ذروة القفزة في الهواء' : i === 11 ? 'الهبوط والامتداد' : undefined,
+      note: SQUIRREL_NOTES[i],
       hold: 1,
     });
   }
 
   const now = Date.now();
   return {
-    id: 'demo_squirrel',
-    name: 'تحريك',
+    id: 'demo_squirrel_real',
+    name: 'Squirrel',
     width: w,
     height: h,
     fps: 12,
     backgroundColor: '#F5F6F7',
     paperTexture: 'paper',
     layers: [
-      { id: hlId, name: 'highlights', visible: true, locked: false, opacity: 0.92, blendMode: 'source-over' },
       { id: inkId, name: 'ink', visible: true, locked: false, opacity: 1, blendMode: 'source-over' },
+      { id: paintId, name: 'paint', visible: true, locked: false, opacity: 1, blendMode: 'source-over' },
     ],
     frames,
-    activeFrameIndex: 5,
+    activeFrameIndex: 4,
     activeLayerId: inkId,
     onionSkin: { ...DEFAULT_ONION_SKIN, enabled: true, beforeFrames: 1, afterFrames: 1 },
-    audioTrack: null,
+    audioTrack: {
+      id: 'squirrel_audio_1',
+      name: 'Squirrel SFX.mp3',
+      dataUrl: '/assets/squirrel/audio.mp3',
+      durationSec: 1.09,
+      volume: 0.85,
+      offsetSec: 0,
+      waveform: SQUIRREL_WAVEFORM,
+    },
     category: 'تحريك شخصيات',
     createdAt: now - 3600000,
-    updatedAt: now - 120000,
+    updatedAt: now - 60000,
   };
 }
 

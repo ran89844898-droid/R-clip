@@ -33,6 +33,18 @@ import {
 } from './projectOps';
 import { floodFillPixels, hexToRgba, rgbaToHex } from './floodFill';
 import { encodeAnimatedGif } from './gifEncoder';
+import {
+  getMirroredPoints,
+  parseSvgPathToSubpaths,
+  sampleCubicBezier,
+  sampleQuadraticBezier,
+} from './drawingEngine';
+import {
+  compareRgbaBuffers,
+  computeLayerBounds,
+  interpolateTransform,
+  sampleEasing,
+} from './frameAnalysis';
 
 test('timecode and Arabic digit formatting', () => {
   assert.equal(formatTimecode(0, 12), '00:00.00');
@@ -239,4 +251,74 @@ test('extended layer duplication, rename, hold duration, notes, and metadata upd
 
   proj = clearAllLayersInFrame(proj, 0);
   assert.deepEqual(proj.frames[0].layers, {});
+});
+
+test('drawingEngine symmetry mirroring, bezier sampling, and SVG path parser', () => {
+  const quad = getMirroredPoints({ x: 100, y: 50, pressure: 0.7 }, 960, 540, 'quad');
+  assert.equal(quad.length, 4);
+  assert.deepEqual(quad[1], { x: 860, y: 50, pressure: 0.7 });
+  assert.deepEqual(quad[2], { x: 100, y: 490, pressure: 0.7 });
+  assert.deepEqual(quad[3], { x: 860, y: 490, pressure: 0.7 });
+
+  const cubic = sampleCubicBezier({ x: 0, y: 0 }, { x: 50, y: 100 }, { x: 100, y: 100 }, { x: 150, y: 0 }, 10);
+  assert.equal(cubic.length, 11);
+  assert.deepEqual({ x: cubic[0].x, y: cubic[0].y }, { x: 0, y: 0 });
+  assert.deepEqual({ x: cubic[10].x, y: cubic[10].y }, { x: 150, y: 0 });
+
+  const qCurve = sampleQuadraticBezier({ x: 0, y: 0 }, { x: 50, y: 100 }, { x: 100, y: 0 }, 8);
+  assert.equal(qCurve.length, 9);
+  assert.equal(qCurve[4].y, 50);
+
+  const subpaths = parseSvgPathToSubpaths('M 10 20 L 60 20 v 30 h -20 C 40 80, 10 80, 10 50 Z');
+  assert.equal(subpaths.length, 1);
+  assert.equal(subpaths[0].closed, true);
+  assert.ok(subpaths[0].points.length > 15);
+  assert.equal(subpaths[0].points[0].x, 10);
+  assert.equal(subpaths[0].points[0].y, 20);
+});
+
+test('frameAnalysis computes tight bounds, frame diff displacement, and tween easing', () => {
+  const w = 10;
+  const h = 10;
+  const a = new Uint8ClampedArray(w * h * 4);
+  const b = new Uint8ClampedArray(w * h * 4);
+
+  const paintRect = (buf: Uint8ClampedArray, x0: number, y0: number, x1: number, y1: number) => {
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const o = (y * w + x) * 4;
+        buf[o] = 255;
+        buf[o + 1] = 75;
+        buf[o + 2] = 114;
+        buf[o + 3] = 255;
+      }
+    }
+  };
+
+  paintRect(a, 1, 2, 2, 3); // 2x2 block, cx=1.5, cy=2.5
+  paintRect(b, 2, 2, 3, 3); // shifted right by 1px, overlaps at x=2 (2 pixels overlap, 6 union)
+
+  const boundsA = computeLayerBounds(a, w, h);
+  assert.equal(boundsA.empty, false);
+  assert.equal(boundsA.minX, 1);
+  assert.equal(boundsA.maxX, 2);
+  assert.equal(boundsA.cx, 1.5);
+  assert.equal(boundsA.cy, 2.5);
+  assert.equal(boundsA.filledPixels, 4);
+
+  const cmp = compareRgbaBuffers(a, b, w, h);
+  assert.equal(cmp.deltaX, 1);
+  assert.equal(cmp.deltaY, 0);
+  assert.equal(cmp.overlapPixels, 2);
+  assert.equal(cmp.unionPixels, 6);
+  assert.equal(cmp.distance, 1);
+
+  assert.equal(sampleEasing(0, 'easeInOut'), 0);
+  assert.equal(sampleEasing(0.5, 'easeInOut'), 0.5);
+  assert.equal(sampleEasing(1, 'easeInOut'), 1);
+
+  const mid = interpolateTransform({ dx: 0, scaleX: 1, opacity: 0 }, { dx: 100, scaleX: 1.5, opacity: 1 }, 0.5, 'linear');
+  assert.equal(mid.dx, 50);
+  assert.equal(mid.scaleX, 1.25);
+  assert.equal(mid.opacity, 0.5);
 });
