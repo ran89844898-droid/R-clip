@@ -299,7 +299,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             {proj.fps} fps · {formatDuration(proj.frames.length, proj.fps)}
                           </span>
                           <span className="mx-1.5" aria-hidden="true">·</span>
-                          <span>
+                          <span className="whitespace-nowrap">
                             {proj.frames.length} {proj.frames.length <= 10 ? 'إطارات' : 'إطاراً'}
                           </span>
                         </p>

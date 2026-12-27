@@ -86,18 +86,40 @@ export default function App() {
     if (needsAuth && !localStudioBypass) return;
     if (projectsLoaded) return;
 
+    const LEGACY_DEMO_IDS = new Set(['demo_squirrel', 'demo_flour_sack', 'demo_orbit']);
+    const SEED_FLAG_KEY = 'rkn_squirrel_seeded_v2';
+    let alreadySeeded = false;
+    try {
+      alreadySeeded = window.localStorage.getItem(SEED_FLAG_KEY) === '1';
+    } catch {
+      alreadySeeded = false;
+    }
+
     let mounted = true;
     loadAllProjects().then(async (saved) => {
       if (!mounted) return;
       const inMemory = projectsRef.current;
       if (saved.length > 0) {
-        let normalized = saved.filter((sp) => sp.id !== 'demo_squirrel');
-        const hasRealSquirrel = normalized.some((sp) => sp.id === 'demo_squirrel_real');
-        if (!hasRealSquirrel) {
-          const squirrel = createSquirrelProject();
-          normalized = [squirrel, ...normalized];
-          await deleteProjectLocal('demo_squirrel');
-          await saveProjectLocal(squirrel);
+        let normalized = saved;
+        if (!alreadySeeded) {
+          // One-time migration: drop legacy demo projects so Squirrel is the sole starter project
+          const removedIds = saved
+            .filter((sp) => LEGACY_DEMO_IDS.has(sp.id))
+            .map((sp) => sp.id);
+          normalized = saved.filter((sp) => !LEGACY_DEMO_IDS.has(sp.id));
+          for (const rid of removedIds) {
+            await deleteProjectLocal(rid);
+          }
+          if (!normalized.some((sp) => sp.id === 'demo_squirrel_real')) {
+            const squirrel = createSquirrelProject();
+            normalized = [squirrel, ...normalized];
+            await saveProjectLocal(squirrel);
+          }
+          try {
+            window.localStorage.setItem(SEED_FLAG_KEY, '1');
+          } catch {
+            // Ignore storage errors
+          }
         }
         const merged = [
           ...inMemory,
@@ -105,13 +127,18 @@ export default function App() {
         ];
         projectsRef.current = merged;
         setProjects(merged);
-      } else if (inMemory.length === 0) {
-        // Seed crisp local starter animation canvases for first-time exploration
+      } else if (inMemory.length === 0 && !alreadySeeded) {
+        // First time using the app: seed only the Squirrel project
         const starters = generateStarterProjects();
         projectsRef.current = starters;
         setProjects(starters);
         for (const p of starters) {
           await saveProjectLocal(p);
+        }
+        try {
+          window.localStorage.setItem(SEED_FLAG_KEY, '1');
+        } catch {
+          // Ignore storage errors
         }
       }
       setProjectsLoaded(true);
