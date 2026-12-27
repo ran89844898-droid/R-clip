@@ -1,0 +1,6 @@
+{
+  "name": "RKN Studio",
+  "description": "استوديو متكامل لإنشاء الفريمات والرسوم المتحركة ثنائية الأبعاد مع أدوات رسم احترافية، طبقات متعددة، وتكامل مع Google Drive و Google Slides.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
